@@ -68,6 +68,7 @@ final class Player {
     String status = "";
     static final String[] VOICES = {"Nữ 1", "Nữ 2", "Nữ 3", "Nữ 4", "Nữ 5", "Nam 1", "Nam 2", "Nam 3", "Nam 4", "Nam 5"};
     int voice;
+    Runnable ui, service;
 
     private Player(Context c) {
         app = c;
