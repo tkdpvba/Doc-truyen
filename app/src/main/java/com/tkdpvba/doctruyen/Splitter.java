@@ -77,15 +77,27 @@ final class Splitter {
         return "";
     }
 
-    /** Tách câu dài tại dấu ngắt đầu tiên; câu ngắn hoặc không có dấu ngắt thì giữ nguyên. */
-    static String[] head(String line) {
-        if (line.length() > 50) {
-            for (int i = 12; i < line.length() - 12 && i < 90; i++) {
-                if (",;:".indexOf(line.charAt(i)) >= 0 && line.charAt(i + 1) == ' ') {
-                    return new String[]{line.substring(0, i + 1), line.substring(i + 2)};
+    private static final int PIECE = 70;
+
+    /** Chia câu dài thành đoạn ngắn để không phải chờ lâu: ưu tiên cắt ở dấu phẩy, không có thì cắt ở khoảng trắng. */
+    static java.util.List<String> pieces(String line) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        while (line.length() > PIECE) {
+            // Chừa lại ít nhất 15 ký tự để đoạn cuối không cụt lủn.
+            int max = Math.min(PIECE, line.length() - 15);
+            int cut = -1;
+            for (int i = max - 1; i >= 20; i--) {
+                if (",;:–—".indexOf(line.charAt(i)) >= 0 && line.charAt(i + 1) == ' ') {
+                    cut = i + 1;
+                    break;
                 }
             }
+            if (cut < 0) cut = line.lastIndexOf(' ', max);
+            if (cut <= 0) break;
+            out.add(line.substring(0, cut).trim());
+            line = line.substring(cut).trim();
         }
-        return new String[]{line};
+        out.add(line);
+        return out;
     }
 }

@@ -1,6 +1,6 @@
 # Đọc Truyện
 
-App Android đọc văn bản tiếng Việt (5 giọng nữ, 5 giọng nam), chạy không cần mạng, không cần giọng của điện thoại.
+App Android đọc văn bản tiếng Việt (3 giọng nam), chạy không cần mạng, không cần giọng của điện thoại.
 
 - Dán chữ, mở file `.docx`/`.txt`/`.md`, hoặc bấm **Chia sẻ** từ app khác sang.
 - Tắt màn hình hay chuyển app vẫn đọc tiếp.

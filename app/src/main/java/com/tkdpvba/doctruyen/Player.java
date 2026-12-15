@@ -23,7 +23,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -46,7 +45,7 @@ final class Player {
 
     private static final class Session {
         volatile boolean stop;
-        final BlockingQueue<Item> queue = new ArrayBlockingQueue<>(3);
+        final BlockingQueue<Item> queue = new ArrayBlockingQueue<>(8);
         AudioTrack track;
         Thread maker, speaker;
     }
@@ -66,7 +65,9 @@ final class Player {
     float speed;
     boolean playing;
     String status = "";
-    static final String[] VOICES = {"Nữ 1", "Nữ 2", "Nữ 3", "Nữ 4", "Nữ 5", "Nam 1", "Nam 2", "Nam 3", "Nam 4", "Nam 5"};
+    static final String[] VOICES = {"Nam 2", "Nam 3", "Nam 4"};
+    /** Số thứ tự của "Nam 2" trong bộ giọng. */
+    private static final int FIRST_SID = 6;
     int voice;
     Runnable ui, service;
 
@@ -77,8 +78,8 @@ final class Player {
         parts = Splitter.split(text);
         index = Math.min(prefs.getInt("index", 0), Math.max(0, parts.size() - 1));
         speed = prefs.getFloat("speed", 1f);
-        voice = prefs.getInt("sid", 3);
-        prefs.edit().remove("apiKey").remove("voice").apply();
+        voice = Math.max(0, Math.min(prefs.getInt("male", 0), VOICES.length - 1));
+        prefs.edit().remove("apiKey").remove("voice").remove("sid").apply();
         audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes())
@@ -172,7 +173,7 @@ final class Player {
 
     void setVoice(int value) {
         voice = value;
-        prefs.edit().putInt("sid", value).apply();
+        prefs.edit().putInt("male", value).apply();
         if (playing) play(index);
         else changed();
     }
@@ -197,7 +198,10 @@ final class Player {
         new Thread(() -> {
             try {
                 synchronized (engineLock) {
+                    boolean fresh = tts == null;
                     load();
+                    // Đọc nháp một chữ để lần đọc thật đầu tiên không bị chậm.
+                    if (fresh) tts.generate("Ừ.");
                 }
             } catch (Throwable ignored) {
                 // Nếu lỗi thì lúc bấm NGHE sẽ nạp lại và báo lỗi trên màn hình.
@@ -209,16 +213,12 @@ final class Player {
         try {
             for (int i = start; i < list.size() && !s.stop; i++) {
                 int[] p = list.get(i);
-                String line = Splitter.clean(body.substring(p[0], p[1]));
-                // Câu đầu cắt ở dấu phẩy để phần trước phát ra sớm, phần sau tạo trong lúc đang nghe.
-                String[] pieces = i == start ? Splitter.head(line) : new String[]{line};
-                for (int k = 0; k < pieces.length && !s.stop; k++) {
-                    Clip clip = generate(s, pieces[k], rate, sid);
+                List<String> pieces = Splitter.pieces(Splitter.clean(body.substring(p[0], p[1])));
+                for (int k = 0; k < pieces.size() && !s.stop; k++) {
+                    String piece = pieces.get(k);
+                    Clip clip = generate(s, piece, rate, sid);
                     if (clip == null) return;
-                    if (p[2] == 1 && k == pieces.length - 1) {
-                        clip = new Clip(Arrays.copyOf(clip.samples, clip.samples.length + clip.hz / 4), clip.hz);
-                    }
-                    s.queue.put(new Item(i, clip));
+                    s.queue.put(new Item(i, clip.trim(pause(piece, k == pieces.size() - 1, p[2] == 1))));
                 }
             }
             s.queue.put(new Item(-1, null));
@@ -228,13 +228,19 @@ final class Player {
         }
     }
 
+    /** Quãng nghỉ (giây) sau một đoạn: hết đoạn văn nghỉ lâu nhất, cắt giữa câu gần như không nghỉ. */
+    private static float pause(String piece, boolean lastPiece, boolean paragraph) {
+        if (lastPiece) return paragraph ? 0.6f : 0.3f;
+        return piece.matches(".*[,;:–—]$") ? 0.12f : 0f;
+    }
+
     private Clip generate(Session s, String line, float rate, int sid) throws IOException {
         synchronized (engineLock) {
             if (s.stop) return null;
             load();
             GenerationConfig config = new GenerationConfig();
-            config.setSid(sid);
-            config.setNumSteps(8);
+            config.setSid(FIRST_SID + sid);
+            config.setNumSteps(6);
             // Giọng này đọc khá chậm, nên mức 1.0x trên màn hình ứng với 1.25 của máy đọc.
             config.setSpeed(rate * 1.25f);
             config.setExtra(Collections.singletonMap("lang", "vi"));
