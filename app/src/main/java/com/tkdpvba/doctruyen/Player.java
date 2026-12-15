@@ -14,7 +14,9 @@ import android.os.Looper;
 import com.k2fsa.sherpa.onnx.OfflineTts;
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig;
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig;
+import com.k2fsa.sherpa.onnx.GeneratedAudio;
+import com.k2fsa.sherpa.onnx.GenerationConfig;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -22,9 +24,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 
@@ -40,8 +41,7 @@ final class Player {
     private static final class Item {
         final int index;
         final Clip clip;
-        final String note;
-        Item(int index, Clip clip, String note) { this.index = index; this.clip = clip; this.note = note; }
+        Item(int index, Clip clip) { this.index = index; this.clip = clip; }
     }
 
     private static final class Session {
@@ -66,16 +66,8 @@ final class Player {
     float speed;
     boolean playing;
     String status = "";
-    /** Tên giọng VieNeu trên mạng; để trống là dùng giọng trong máy. */
-    String voice, apiKey;
-    // Nhớ các đoạn đã tải để nghe lại không bị tính phí lần nữa.
-    private final Map<String, Clip> cache = new LinkedHashMap<String, Clip>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Clip> e) {
-            return size() > 40;
-        }
-    };
-    Runnable ui, service;
+    static final String[] VOICES = {"Nữ 1", "Nữ 2", "Nữ 3", "Nữ 4", "Nữ 5", "Nam 1", "Nam 2", "Nam 3", "Nam 4", "Nam 5"};
+    int voice;
 
     private Player(Context c) {
         app = c;
@@ -84,8 +76,8 @@ final class Player {
         parts = Splitter.split(text);
         index = Math.min(prefs.getInt("index", 0), Math.max(0, parts.size() - 1));
         speed = prefs.getFloat("speed", 1f);
-        voice = prefs.getString("voice", "");
-        apiKey = prefs.getString("apiKey", "");
+        voice = prefs.getInt("sid", 3);
+        prefs.edit().remove("apiKey").remove("voice").apply();
         audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes())
@@ -137,9 +129,9 @@ final class Player {
         final List<int[]> list = parts;
         final float rate = speed;
         final int start = index;
-        final String name = voice, key = apiKey;
+        final int sid = voice;
         session = s;
-        s.maker = new Thread(() -> make(s, body, list, start, rate, name, key), "tao-giong");
+        s.maker = new Thread(() -> make(s, body, list, start, rate, sid), "tao-giong");
         s.speaker = new Thread(() -> speak(s), "phat-giong");
         s.maker.start();
         s.speaker.start();
@@ -177,14 +169,9 @@ final class Player {
         if (playing) play(index);
     }
 
-    void setKey(String value) {
-        apiKey = value;
-        prefs.edit().putString("apiKey", value).apply();
-    }
-
-    void setVoice(String value) {
+    void setVoice(int value) {
         voice = value;
-        prefs.edit().putString("voice", value).apply();
+        prefs.edit().putInt("sid", value).apply();
         if (playing) play(index);
         else changed();
     }
@@ -204,51 +191,32 @@ final class Player {
         }
     }
 
-    private void make(Session s, String body, List<int[]> list, int start, float rate, String name, String key) {
+    private void make(Session s, String body, List<int[]> list, int start, float rate, int sid) {
         try {
-            boolean online = !name.isEmpty() && !key.isEmpty();
-            String note = null;
             for (int i = start; i < list.size() && !s.stop; i++) {
                 int[] p = list.get(i);
                 String line = Splitter.clean(body.substring(p[0], p[1]));
-                Clip clip = null;
-                if (online) {
-                    try {
-                        clip = fromCloud(key, name, line, rate);
-                    } catch (IOException e) {
-                        // Mất mạng hay hết lượt thì đọc tiếp bằng giọng trong máy, không đứng giữa chừng.
-                        online = false;
-                        note = "Giọng mạng lỗi (" + e.getMessage() + "), đang dùng giọng trong máy.";
-                    }
-                }
-                if (clip == null) {
-                    synchronized (engineLock) {
-                        if (s.stop) return;
-                        load();
-                        clip = new Clip(tts.generate(line, 0, rate).getSamples(), tts.getSampleRate());
-                    }
+                Clip clip;
+                synchronized (engineLock) {
+                    if (s.stop) return;
+                    load();
+                    GenerationConfig config = new GenerationConfig();
+                    config.setSid(sid);
+                    config.setNumSteps(12);
+                    // Giọng này đọc khá chậm, nên mức 1.0x trên màn hình ứng với 1.25 của máy đọc.
+                    config.setSpeed(rate * 1.25f);
+                    config.setExtra(Collections.singletonMap("lang", "vi"));
+                    GeneratedAudio a = tts.generateWithConfig(line, config);
+                    clip = new Clip(a.getSamples(), a.getSampleRate());
                 }
                 if (p[2] == 1) clip = new Clip(Arrays.copyOf(clip.samples, clip.samples.length + clip.hz / 4), clip.hz);
-                s.queue.put(new Item(i, clip, note));
+                s.queue.put(new Item(i, clip));
             }
-            s.queue.put(new Item(-1, null, null));
+            s.queue.put(new Item(-1, null));
         } catch (InterruptedException ignored) {
         } catch (Throwable e) {
             fail(s, e);
         }
-    }
-
-    private Clip fromCloud(String key, String name, String line, float rate) throws IOException {
-        String id = name + "|" + rate + "|" + line;
-        synchronized (cache) {
-            Clip old = cache.get(id);
-            if (old != null) return old;
-        }
-        Clip clip = Cloud.speak(key, name, line, rate);
-        synchronized (cache) {
-            cache.put(id, clip);
-        }
-        return clip;
     }
 
     private void speak(Session s) {
@@ -287,11 +255,10 @@ final class Player {
                     }
                 }
                 final int i = item.index;
-                final String note = item.note;
                 main.post(() -> {
                     if (session != s) return;
                     index = i;
-                    status = "Đang đọc câu " + (i + 1) + " / " + parts.size() + (note == null ? "" : "\n" + note);
+                    status = "Đang đọc câu " + (i + 1) + " / " + parts.size();
                     prefs.edit().putInt("index", i).apply();
                     changed();
                 });
@@ -345,7 +312,7 @@ final class Player {
     /** Lần đầu chép bộ giọng từ trong app ra bộ nhớ riêng rồi nạp. */
     private void load() throws IOException {
         if (tts != null) return;
-        File dir = new File(app.getFilesDir(), "voice");
+        File dir = new File(app.getFilesDir(), "voice3");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Không tạo được thư mục giọng");
         String[] names = app.getAssets().list("voice");
         if (names == null || names.length == 0) throw new IOException("Thiếu bộ giọng trong app");
@@ -360,12 +327,16 @@ final class Player {
             if (!tmp.renameTo(out)) throw new IOException("Không chép được " + name);
         }
         String d = dir.getAbsolutePath() + "/";
-        OfflineTtsVitsModelConfig vits = OfflineTtsVitsModelConfig.builder()
-                .setModel(d + "voice.onnx")
-                .setTokens(d + "tokens.txt")
-                .setLexicon(d + "lexicon-vi.txt")
+        OfflineTtsSupertonicModelConfig voices = OfflineTtsSupertonicModelConfig.builder()
+                .setDurationPredictor(d + "duration_predictor.int8.onnx")
+                .setTextEncoder(d + "text_encoder.int8.onnx")
+                .setVectorEstimator(d + "vector_estimator.int8.onnx")
+                .setVocoder(d + "vocoder.int8.onnx")
+                .setTtsJson(d + "tts.json")
+                .setUnicodeIndexer(d + "unicode_indexer.bin")
+                .setVoiceStyle(d + "voice.bin")
                 .build();
-        OfflineTtsModelConfig model = OfflineTtsModelConfig.builder().setVits(vits).setNumThreads(4).build();
+        OfflineTtsModelConfig model = OfflineTtsModelConfig.builder().setSupertonic(voices).setNumThreads(4).build();
         tts = new OfflineTts(OfflineTtsConfig.builder().setModel(model).setRuleFsts(d + "vietnamese_tn.fst").build());
     }
 }

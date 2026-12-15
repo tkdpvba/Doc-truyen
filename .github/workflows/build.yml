@@ -26,15 +26,12 @@ jobs:
           mkdir -p dl "$assets" "$libs"
           get() { curl -fsSL --retry 3 -o "dl/$(basename "$1")" "$1"; }
           get $base/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2
-          get $base/tts-models/vits-piper-vi_VN-vais1000-medium.tar.bz2
-          get $base/tts-models/lexicon-vi.txt
+          get $base/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2
           get $base/tts-models/vietnamese-tn.tar.bz2
           for f in dl/*.tar.bz2; do tar xjf "$f" -C dl; done
           cp dl/jniLibs/arm64-v8a/libsherpa-onnx-jni.so dl/jniLibs/arm64-v8a/libonnxruntime.so "$libs/"
-          m=dl/vits-piper-vi_VN-vais1000-medium
-          cp $m/vi_VN-vais1000-medium.onnx "$assets/voice.onnx"
-          cp $m/tokens.txt dl/lexicon-vi.txt dl/vietnamese-tn/vietnamese_tn.fst "$assets/"
-          cat $m/MODEL_CARD || true
+          m=dl/sherpa-onnx-supertonic-3-tts-int8-2026-05-11
+          cp $m/*.onnx $m/tts.json $m/unicode_indexer.bin $m/voice.bin $m/LICENSE dl/vietnamese-tn/vietnamese_tn.fst "$assets/"
           ls -l "$assets" "$libs"
       - run: gradle :app:assembleRelease --no-daemon
       - name: Kiểm tra APK
@@ -42,7 +39,7 @@ jobs:
           set -euo pipefail
           cp app/build/outputs/apk/release/app-release.apk DocTruyen.apk
           unzip -l DocTruyen.apk > list.txt
-          for f in assets/voice/voice.onnx assets/voice/tokens.txt assets/voice/lexicon-vi.txt assets/voice/vietnamese_tn.fst lib/arm64-v8a/libsherpa-onnx-jni.so lib/arm64-v8a/libonnxruntime.so; do
+          for f in assets/voice/{duration_predictor,text_encoder,vector_estimator,vocoder}.int8.onnx assets/voice/{tts.json,unicode_indexer.bin,voice.bin,vietnamese_tn.fst} lib/arm64-v8a/libsherpa-onnx-jni.so lib/arm64-v8a/libonnxruntime.so; do
             grep -q "$f" list.txt || { echo "Thiếu $f"; exit 1; }
           done
           ls -l DocTruyen.apk
