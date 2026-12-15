@@ -2,6 +2,7 @@ package com.tkdpvba.doctruyen;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -29,6 +30,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -36,7 +38,7 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
     private Player player;
     private EditText box;
-    private Button playButton;
+    private Button playButton, voiceButton;
     private TextView status, speedLabel;
     private final BackgroundColorSpan mark = new BackgroundColorSpan(Color.rgb(246, 221, 176));
     private int marked = -1;
@@ -117,6 +119,11 @@ public class MainActivity extends Activity {
             player.setText("");
         });
 
+        voiceButton = new Button(this);
+        voiceButton.setAllCaps(false);
+        voiceButton.setOnClickListener(v -> chooseVoice());
+        root.addView(voiceButton, new LinearLayout.LayoutParams(-1, dp(52)));
+
         playButton = new Button(this);
         playButton.setTextSize(22);
         playButton.setOnClickListener(v -> {
@@ -160,6 +167,7 @@ public class MainActivity extends Activity {
     private void refresh() {
         playButton.setText(player.playing ? "❚❚  Tạm dừng" : "▶  NGHE");
         status.setText(player.status);
+        voiceButton.setText(player.voice.isEmpty() ? "Giọng: trong máy (nữ, miền Bắc)" : "Giọng: " + player.voice + " (cần mạng)");
         if (!box.getText().toString().equals(player.text)) return;
         Spannable s = box.getText();
         s.removeSpan(mark);
@@ -175,6 +183,54 @@ public class MainActivity extends Activity {
                 if (p[0] <= box.length()) box.bringPointIntoView(p[0]);
             });
         }
+    }
+
+    private void chooseVoice() {
+        String[] items = {"Giọng trong máy (không cần mạng)", "Chọn giọng VieNeu (cần mạng)", "Nhập khóa API VieNeu"};
+        new AlertDialog.Builder(this).setTitle("Giọng đọc").setItems(items, (d, which) -> {
+            if (which == 0) player.setVoice("");
+            else if (which == 1 && !player.apiKey.isEmpty()) listVoices();
+            else askKey();
+        }).show();
+    }
+
+    private void askKey() {
+        EditText input = new EditText(this);
+        input.setHint("vn_sk_...");
+        input.setSingleLine();
+        input.setText(player.apiKey);
+        new AlertDialog.Builder(this)
+                .setTitle("Khóa API VieNeu")
+                .setMessage("Khóa chỉ lưu trên điện thoại này. Dùng giọng mạng có thể bị tính phí theo số ký tự.")
+                .setView(input)
+                .setPositiveButton("Lưu", (d, w) -> {
+                    player.setKey(input.getText().toString().trim());
+                    if (!player.apiKey.isEmpty()) listVoices();
+                })
+                .setNeutralButton("Lấy khóa", (d, w) -> startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://www.vieneu.io/#/developer?create=test"))))
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void listVoices() {
+        Toast.makeText(this, "Đang lấy danh sách giọng...", Toast.LENGTH_SHORT).show();
+        String key = player.apiKey;
+        new Thread(() -> {
+            try {
+                List<String> names = Cloud.voices(key);
+                // Đưa Duyên Hà My lên đầu nếu máy chủ có giọng này.
+                names.sort((a, b) -> Boolean.compare(!a.contains("Hà My"), !b.contains("Hà My")));
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    String[] list = names.toArray(new String[0]);
+                    new AlertDialog.Builder(this).setTitle(list.length + " giọng VieNeu")
+                            .setItems(list, (d, i) -> player.setVoice(list[i])).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Không lấy được giọng: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     private void start(String value) {

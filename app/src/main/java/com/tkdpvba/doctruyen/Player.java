@@ -21,7 +21,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 
@@ -36,8 +39,9 @@ final class Player {
 
     private static final class Item {
         final int index;
-        final float[] samples;
-        Item(int index, float[] samples) { this.index = index; this.samples = samples; }
+        final Clip clip;
+        final String note;
+        Item(int index, Clip clip, String note) { this.index = index; this.clip = clip; this.note = note; }
     }
 
     private static final class Session {
@@ -62,6 +66,15 @@ final class Player {
     float speed;
     boolean playing;
     String status = "";
+    /** Tên giọng VieNeu trên mạng; để trống là dùng giọng trong máy. */
+    String voice, apiKey;
+    // Nhớ các đoạn đã tải để nghe lại không bị tính phí lần nữa.
+    private final Map<String, Clip> cache = new LinkedHashMap<String, Clip>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Clip> e) {
+            return size() > 40;
+        }
+    };
     Runnable ui, service;
 
     private Player(Context c) {
@@ -71,6 +84,8 @@ final class Player {
         parts = Splitter.split(text);
         index = Math.min(prefs.getInt("index", 0), Math.max(0, parts.size() - 1));
         speed = prefs.getFloat("speed", 1f);
+        voice = prefs.getString("voice", "");
+        apiKey = prefs.getString("apiKey", "");
         audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes())
@@ -122,8 +137,9 @@ final class Player {
         final List<int[]> list = parts;
         final float rate = speed;
         final int start = index;
+        final String name = voice, key = apiKey;
         session = s;
-        s.maker = new Thread(() -> make(s, body, list, start, rate), "tao-giong");
+        s.maker = new Thread(() -> make(s, body, list, start, rate, name, key), "tao-giong");
         s.speaker = new Thread(() -> speak(s), "phat-giong");
         s.maker.start();
         s.speaker.start();
@@ -161,6 +177,18 @@ final class Player {
         if (playing) play(index);
     }
 
+    void setKey(String value) {
+        apiKey = value;
+        prefs.edit().putString("apiKey", value).apply();
+    }
+
+    void setVoice(String value) {
+        voice = value;
+        prefs.edit().putString("voice", value).apply();
+        if (playing) play(index);
+        else changed();
+    }
+
     private void cancel() {
         Session s = session;
         session = null;
@@ -176,26 +204,51 @@ final class Player {
         }
     }
 
-    private void make(Session s, String body, List<int[]> list, int start, float rate) {
+    private void make(Session s, String body, List<int[]> list, int start, float rate, String name, String key) {
         try {
+            boolean online = !name.isEmpty() && !key.isEmpty();
+            String note = null;
             for (int i = start; i < list.size() && !s.stop; i++) {
                 int[] p = list.get(i);
-                float[] samples;
-                int hz;
-                synchronized (engineLock) {
-                    if (s.stop) return;
-                    load();
-                    hz = tts.getSampleRate();
-                    samples = tts.generate(Splitter.clean(body.substring(p[0], p[1])), 0, rate).getSamples();
+                String line = Splitter.clean(body.substring(p[0], p[1]));
+                Clip clip = null;
+                if (online) {
+                    try {
+                        clip = fromCloud(key, name, line, rate);
+                    } catch (IOException e) {
+                        // Mất mạng hay hết lượt thì đọc tiếp bằng giọng trong máy, không đứng giữa chừng.
+                        online = false;
+                        note = "Giọng mạng lỗi (" + e.getMessage() + "), đang dùng giọng trong máy.";
+                    }
                 }
-                if (p[2] == 1) samples = java.util.Arrays.copyOf(samples, samples.length + hz / 4);
-                s.queue.put(new Item(i, samples));
+                if (clip == null) {
+                    synchronized (engineLock) {
+                        if (s.stop) return;
+                        load();
+                        clip = new Clip(tts.generate(line, 0, rate).getSamples(), tts.getSampleRate());
+                    }
+                }
+                if (p[2] == 1) clip = new Clip(Arrays.copyOf(clip.samples, clip.samples.length + clip.hz / 4), clip.hz);
+                s.queue.put(new Item(i, clip, note));
             }
-            s.queue.put(new Item(-1, null));
+            s.queue.put(new Item(-1, null, null));
         } catch (InterruptedException ignored) {
         } catch (Throwable e) {
             fail(s, e);
         }
+    }
+
+    private Clip fromCloud(String key, String name, String line, float rate) throws IOException {
+        String id = name + "|" + rate + "|" + line;
+        synchronized (cache) {
+            Clip old = cache.get(id);
+            if (old != null) return old;
+        }
+        Clip clip = Cloud.speak(key, name, line, rate);
+        synchronized (cache) {
+            cache.put(id, clip);
+        }
+        return clip;
     }
 
     private void speak(Session s) {
@@ -204,9 +257,18 @@ final class Player {
             long written = 0;
             while (!s.stop) {
                 Item item = s.queue.take();
-                if (item.samples == null) break;
+                if (item.clip == null) break;
+                if (track != null && track.getSampleRate() != item.clip.hz) {
+                    drain(s, track, written);
+                    synchronized (s) {
+                        s.track = null;
+                        track.release();
+                    }
+                    track = null;
+                    written = 0;
+                }
                 if (track == null) {
-                    int hz = tts.getSampleRate();
+                    int hz = item.clip.hz;
                     int min = AudioTrack.getMinBufferSize(hz, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT);
                     track = new AudioTrack.Builder()
                             .setAudioAttributes(attributes())
@@ -225,25 +287,24 @@ final class Player {
                     }
                 }
                 final int i = item.index;
+                final String note = item.note;
                 main.post(() -> {
                     if (session != s) return;
                     index = i;
-                    status = "Đang đọc câu " + (i + 1) + " / " + parts.size();
+                    status = "Đang đọc câu " + (i + 1) + " / " + parts.size() + (note == null ? "" : "\n" + note);
                     prefs.edit().putInt("index", i).apply();
                     changed();
                 });
+                float[] samples = item.clip.samples;
                 int off = 0;
-                while (off < item.samples.length && !s.stop) {
-                    int n = track.write(item.samples, off, Math.min(2048, item.samples.length - off), AudioTrack.WRITE_BLOCKING);
+                while (off < samples.length && !s.stop) {
+                    int n = track.write(samples, off, Math.min(2048, samples.length - off), AudioTrack.WRITE_BLOCKING);
                     if (n <= 0) break;
                     off += n;
                     written += n;
                 }
             }
-            if (track != null && !s.stop) {
-                track.stop();
-                for (int k = 0; k < 100 && !s.stop && track.getPlaybackHeadPosition() < written; k++) Thread.sleep(50);
-            }
+            if (track != null) drain(s, track, written);
             main.post(() -> {
                 if (session != s) return;
                 session = null;
@@ -263,6 +324,12 @@ final class Player {
                 if (track != null) track.release();
             }
         }
+    }
+
+    private static void drain(Session s, AudioTrack track, long written) throws InterruptedException {
+        if (s.stop) return;
+        track.stop();
+        for (int k = 0; k < 100 && !s.stop && track.getPlaybackHeadPosition() < written; k++) Thread.sleep(50);
     }
 
     private void fail(Session s, Throwable e) {
