@@ -76,4 +76,16 @@ final class Splitter {
         }
         return "";
     }
+
+    /** Tách câu dài tại dấu ngắt đầu tiên; câu ngắn hoặc không có dấu ngắt thì giữ nguyên. */
+    static String[] head(String line) {
+        if (line.length() > 50) {
+            for (int i = 12; i < line.length() - 12 && i < 90; i++) {
+                if (",;:".indexOf(line.charAt(i)) >= 0 && line.charAt(i + 1) == ' ') {
+                    return new String[]{line.substring(0, i + 1), line.substring(i + 2)};
+                }
+            }
+        }
+        return new String[]{line};
+    }
 }

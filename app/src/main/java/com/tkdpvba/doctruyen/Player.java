@@ -192,31 +192,54 @@ final class Player {
         }
     }
 
+    /** Nạp giọng ngay khi mở app, để lúc bấm NGHE không phải chờ. */
+    void warmUp() {
+        new Thread(() -> {
+            try {
+                synchronized (engineLock) {
+                    load();
+                }
+            } catch (Throwable ignored) {
+                // Nếu lỗi thì lúc bấm NGHE sẽ nạp lại và báo lỗi trên màn hình.
+            }
+        }, "nap-giong").start();
+    }
+
     private void make(Session s, String body, List<int[]> list, int start, float rate, int sid) {
         try {
             for (int i = start; i < list.size() && !s.stop; i++) {
                 int[] p = list.get(i);
                 String line = Splitter.clean(body.substring(p[0], p[1]));
-                Clip clip;
-                synchronized (engineLock) {
-                    if (s.stop) return;
-                    load();
-                    GenerationConfig config = new GenerationConfig();
-                    config.setSid(sid);
-                    config.setNumSteps(12);
-                    // Giọng này đọc khá chậm, nên mức 1.0x trên màn hình ứng với 1.25 của máy đọc.
-                    config.setSpeed(rate * 1.25f);
-                    config.setExtra(Collections.singletonMap("lang", "vi"));
-                    GeneratedAudio a = tts.generateWithConfig(line, config);
-                    clip = new Clip(a.getSamples(), a.getSampleRate());
+                // Câu đầu cắt ở dấu phẩy để phần trước phát ra sớm, phần sau tạo trong lúc đang nghe.
+                String[] pieces = i == start ? Splitter.head(line) : new String[]{line};
+                for (int k = 0; k < pieces.length && !s.stop; k++) {
+                    Clip clip = generate(s, pieces[k], rate, sid);
+                    if (clip == null) return;
+                    if (p[2] == 1 && k == pieces.length - 1) {
+                        clip = new Clip(Arrays.copyOf(clip.samples, clip.samples.length + clip.hz / 4), clip.hz);
+                    }
+                    s.queue.put(new Item(i, clip));
                 }
-                if (p[2] == 1) clip = new Clip(Arrays.copyOf(clip.samples, clip.samples.length + clip.hz / 4), clip.hz);
-                s.queue.put(new Item(i, clip));
             }
             s.queue.put(new Item(-1, null));
         } catch (InterruptedException ignored) {
         } catch (Throwable e) {
             fail(s, e);
+        }
+    }
+
+    private Clip generate(Session s, String line, float rate, int sid) throws IOException {
+        synchronized (engineLock) {
+            if (s.stop) return null;
+            load();
+            GenerationConfig config = new GenerationConfig();
+            config.setSid(sid);
+            config.setNumSteps(8);
+            // Giọng này đọc khá chậm, nên mức 1.0x trên màn hình ứng với 1.25 của máy đọc.
+            config.setSpeed(rate * 1.25f);
+            config.setExtra(Collections.singletonMap("lang", "vi"));
+            GeneratedAudio a = tts.generateWithConfig(line, config);
+            return new Clip(a.getSamples(), a.getSampleRate());
         }
     }
 
