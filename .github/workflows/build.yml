@@ -1,0 +1,52 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Tải bộ máy đọc và giọng tiếng Việt
+        run: |
+          set -euo pipefail
+          base=https://github.com/k2-fsa/sherpa-onnx/releases/download
+          assets=app/src/main/assets/voice
+          libs=app/src/main/jniLibs/arm64-v8a
+          mkdir -p dl "$assets" "$libs"
+          get() { curl -fsSL --retry 3 -o "dl/$(basename "$1")" "$1"; }
+          get $base/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2
+          get $base/tts-models/vits-piper-vi_VN-vais1000-medium.tar.bz2
+          get $base/tts-models/lexicon-vi.txt
+          get $base/tts-models/vietnamese-tn.tar.bz2
+          for f in dl/*.tar.bz2; do tar xjf "$f" -C dl; done
+          cp dl/jniLibs/arm64-v8a/libsherpa-onnx-jni.so dl/jniLibs/arm64-v8a/libonnxruntime.so "$libs/"
+          m=dl/vits-piper-vi_VN-vais1000-medium
+          cp $m/vi_VN-vais1000-medium.onnx "$assets/voice.onnx"
+          cp $m/tokens.txt dl/lexicon-vi.txt dl/vietnamese-tn/vietnamese_tn.fst "$assets/"
+          cat $m/MODEL_CARD || true
+          ls -l "$assets" "$libs"
+      - run: gradle :app:assembleRelease --no-daemon
+      - name: Kiểm tra APK
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release.apk DocTruyen.apk
+          unzip -l DocTruyen.apk > list.txt
+          for f in assets/voice/voice.onnx assets/voice/tokens.txt assets/voice/lexicon-vi.txt assets/voice/vietnamese_tn.fst lib/arm64-v8a/libsherpa-onnx-jni.so lib/arm64-v8a/libonnxruntime.so; do
+            grep -q "$f" list.txt || { echo "Thiếu $f"; exit 1; }
+          done
+          ls -l DocTruyen.apk
+      - name: Đăng bản cài
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.${{ github.run_number }}" DocTruyen.apk --title "Đọc Truyện 1.${{ github.run_number }}" --notes "Tải DocTruyen.apk về điện thoại rồi cài."
