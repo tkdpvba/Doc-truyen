@@ -31,7 +31,9 @@ jobs:
           for f in dl/*.tar.bz2; do tar xjf "$f" -C dl; done
           cp dl/jniLibs/arm64-v8a/libsherpa-onnx-jni.so dl/jniLibs/arm64-v8a/libonnxruntime.so "$libs/"
           m=dl/sherpa-onnx-supertonic-3-tts-int8-2026-05-11
-          cp $m/*.onnx $m/tts.json $m/unicode_indexer.bin $m/voice.bin $m/LICENSE dl/vietnamese-tn/vietnamese_tn.fst "$assets/"
+          cp $m/*.onnx $m/tts.json $m/unicode_indexer.bin $m/LICENSE dl/vietnamese-tn/vietnamese_tn.fst "$assets/"
+          # voice.bin tự làm (10 giọng gốc + 1 giọng pha), để trong kho này
+          cp voicedata/voice.bin "$assets/voice.bin"
           ls -l "$assets" "$libs"
       - run: gradle :app:assembleRelease --no-daemon
       - name: Kiểm tra APK
@@ -42,6 +44,7 @@ jobs:
           for f in assets/voice/{duration_predictor,text_encoder,vector_estimator,vocoder}.int8.onnx assets/voice/{tts.json,unicode_indexer.bin,voice.bin,vietnamese_tn.fst} lib/arm64-v8a/libsherpa-onnx-jni.so lib/arm64-v8a/libonnxruntime.so; do
             grep -q "$f" list.txt || { echo "Thiếu $f"; exit 1; }
           done
+          unzip -p DocTruyen.apk assets/voice/voice.bin | cmp - voicedata/voice.bin
           ls -l DocTruyen.apk
       - name: Đăng bản cài
         env:

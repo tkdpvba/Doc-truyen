@@ -65,9 +65,11 @@ final class Player {
     float speed;
     boolean playing;
     String status = "";
-    static final String[] VOICES = {"Nam 2", "Nam 3", "Nam 4"};
-    /** Số thứ tự của "Nam 2" trong bộ giọng. */
-    private static final int FIRST_SID = 6;
+    static final String[] VOICES = {"Nam 2", "Nam 3", "Nam 4", "Nam truyền cảm", "Nam truyền cảm, trầm hơn", "Nam 5"};
+    /** Số thứ tự giọng trong voice.bin; số 10 là giọng pha riêng (xem voicedata/voice.bin). */
+    private static final int[] SID = {6, 7, 8, 10, 10, 9};
+    /** Hệ số hạ giọng: phát chậm lại đúng mức này thì cao độ thấp xuống, nên khi tạo tiếng phải đọc nhanh bù lại. */
+    private static final float[] DEEP = {1f, 1f, 1f, 1f, 0.92f, 1f};
     int voice;
     Runnable ui, service;
 
@@ -239,13 +241,13 @@ final class Player {
             if (s.stop) return null;
             load();
             GenerationConfig config = new GenerationConfig();
-            config.setSid(FIRST_SID + sid);
+            config.setSid(SID[sid]);
             config.setNumSteps(6);
             // Giọng này đọc khá chậm, nên mức 1.0x trên màn hình ứng với 1.25 của máy đọc.
-            config.setSpeed(rate * 1.25f);
+            config.setSpeed(rate * 1.25f / DEEP[sid]);
             config.setExtra(Collections.singletonMap("lang", "vi"));
             GeneratedAudio a = tts.generateWithConfig(line, config);
-            return new Clip(a.getSamples(), a.getSampleRate());
+            return new Clip(a.getSamples(), Math.round(a.getSampleRate() * DEEP[sid]));
         }
     }
 
@@ -339,10 +341,18 @@ final class Player {
         });
     }
 
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
     /** Lần đầu chép bộ giọng từ trong app ra bộ nhớ riêng rồi nạp. */
     private void load() throws IOException {
         if (tts != null) return;
-        File dir = new File(app.getFilesDir(), "voice3");
+        // Đổi tên thư mục mỗi khi bộ giọng đổi, để bản cũ không bị dùng nhầm; xóa bản cũ cho đỡ tốn chỗ.
+        deleteTree(new File(app.getFilesDir(), "voice3"));
+        File dir = new File(app.getFilesDir(), "voice4");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Không tạo được thư mục giọng");
         String[] names = app.getAssets().list("voice");
         if (names == null || names.length == 0) throw new IOException("Thiếu bộ giọng trong app");
